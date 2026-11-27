@@ -1,6 +1,8 @@
 #define _GNU_SOURCE
 
+#if defined(__x86_64__)
 #include <emmintrin.h>
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -19,21 +21,33 @@
 
 #define CXL_DEVICE_PATH "/dev/dax1.0"
 
-#if defined(__GNUC__) || defined(__clang__)
-#define MM_STREAM_SI64 _mm_stream_si64
-#else
-#error "Compiler not supported for this example."
-#endif
-
 void non_temporal_write_ul(unsigned long *dst, unsigned long value) {
+#if defined(__x86_64__)
     // Use _mm_stream_si64 for non-temporal store of 64-bit value
-    MM_STREAM_SI64((long long int *)dst, (long long int)value);
+    _mm_stream_si64((long long int *)dst, (long long int)value);
+#else
+    // No non-temporal store in the base RISC-V ISA: plain store.
+    *(volatile unsigned long *)dst = value;
+#endif
 }
 
+// Timestamp counter. Its frequency is calibrated at runtime by
+// est_cycles_per_sec(), so any monotonic counter works.
 static inline unsigned long long rdtsc() {
+#if defined(__x86_64__)
     unsigned int lo, hi;
     __asm__ __volatile__("rdtsc" : "=a"(lo), "=d"(hi));
     return ((unsigned long long)hi << 32) | lo;
+#elif defined(__riscv)
+    // `time` CSR; user-mode `rdcycle` is disabled by default on Linux >= 6.6.
+    unsigned long long t;
+    __asm__ __volatile__("rdtime %0" : "=r"(t));
+    return t;
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC_RAW, &ts);
+    return (unsigned long long)ts.tv_sec * 1000000000ULL + ts.tv_nsec;
+#endif
 }
 
 static inline uint64_t time_now_us() {
@@ -229,14 +243,21 @@ int main(int argc, char *argv[]) {
     size_t num_threads = NT;
     pthread_t threads[num_threads];
     printf("Spawning %lu threads...\n", num_threads);
+    // Pin threads to CPUs first_cpu, first_cpu+1, ... (default 16, as on the
+    // original x86 testbed). Override with MEM_ACCESS_FIRST_CPU; CPU ids wrap
+    // around on machines with fewer CPUs (e.g. small RISC-V systems).
     size_t first_cpu = 16;
+    const char *first_cpu_env = getenv("MEM_ACCESS_FIRST_CPU");
+    if (first_cpu_env) first_cpu = (size_t)atoi(first_cpu_env);
+    long ncpus = sysconf(_SC_NPROCESSORS_ONLN);
+    if (ncpus < 1) ncpus = 1;
     for (size_t i = 0; i < num_threads; i++) {
         int rc = pthread_create(&threads[i], NULL, mem_access, &args);
         assert(!rc);
 
         cpu_set_t cpuset;
         CPU_ZERO(&cpuset);
-        CPU_SET(first_cpu + i, &cpuset);
+        CPU_SET((first_cpu + i) % (size_t)ncpus, &cpuset);
         rc = pthread_setaffinity_np(threads[i], sizeof(cpu_set_t), &cpuset);
         if (rc != 0) {
             fprintf(stderr, "Error setting thread affinity: %s\n", strerror(rc));

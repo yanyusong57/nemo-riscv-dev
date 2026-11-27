@@ -37,11 +37,26 @@ double ns_to_ms(double ns);
 // convert microseconds to milliseconds
 double us_to_ms(double us);
 
+// Returns a monotonically increasing timestamp counter.
+// x86_64: TSC cycles. RISC-V: the `time` CSR (fixed-frequency timebase, not
+// core cycles -- Linux >= 6.6 forbids user-mode `rdcycle` by default).
+// Other architectures: nanoseconds from CLOCK_MONOTONIC_RAW.
+// Callers must not assume a particular frequency.
 static inline uint64_t rdtscp(void) {
+#if defined(__x86_64__) || defined(__i386__)
     uint32_t eax, edx;
     // why is "ecx" in clobber list here, anyway? -SG&MH,2017-10-05
     __asm volatile("rdtscp" : "=a"(eax), "=d"(edx)::"ecx", "memory");
     return ((uint64_t)edx << 32) | eax;
+#elif defined(__riscv) && __riscv_xlen == 64
+    uint64_t t;
+    __asm volatile("rdtime %0" : "=r"(t)::"memory");
+    return t;
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC_RAW, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+#endif
 }
 
 void timeDiff(struct timeval *d, struct timeval *a, struct timeval *b);
