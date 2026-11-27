@@ -20,7 +20,8 @@ MARCH=${MARCH:-rv64gc}
 OUT=${OUT:-$NEMO/build-riscv/faster}
 SYSROOT=${SYSROOT:-$NEMO/build-riscv/sysroot}
 JOBS=${JOBS:-16}
-SRC=$NEMO/apps/faster/cc
+# patched copy of apps/faster (scripts/riscv/patches/faster), apps/faster stays at upstream
+SRC=$("$NEMO/scripts/riscv/prepare_src.sh" faster)/cc
 TBB_VER=2022.1.0
 TBB_SHA256=ed067603ece0dc832d2881ba5c516625ac2522c665d95f767ef6304e34f961b5
 TBB_URL=https://github.com/uxlfoundation/oneTBB/archive/refs/tags/v$TBB_VER.tar.gz

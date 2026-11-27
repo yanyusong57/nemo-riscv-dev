@@ -10,7 +10,7 @@ pmem_benchmark <workload> <#load thr> <#run thr> <zipf> <#records> <#ops> <#warm
 
 `workload`: 0 = YCSB-A (50/50 read/upsert), 1 = B (95/5), 2 = C (read only), 5 = F (50/50 read/RMW).
 
-## Source changes (nested repo `apps/faster`, branch `riscv-port`, commit 50a99cd)
+## Source changes (`scripts/riscv/patches/faster/`; `apps/faster` itself stays at upstream `f19d519`)
 
 The only x86-specific code that is compiled for `pmem_benchmark` is in
 `cc/src/environment/file_linux.h`: the `SpinLock` used by the io_uring file handler

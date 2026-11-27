@@ -1,0 +1,452 @@
+From 44c6e38c42893d78734680f80be91d087c8f9ae6 Mon Sep 17 00:00:00 2001
+From: Yusong <jasonyys@cs.washington.edu>
+Date: Fri, 27 Nov 2026 14:38:15 -0800
+Subject: [PATCH] Port Silo dbtest to riscv64 (arch-guarded, x86 unchanged)
+
+- amd64.h / scopedperf.hh / masstree compiler.hh: on RISC-V use rdtime for
+  rdtsc (user rdcycle is disabled on Linux >= 6.6), Zihintpause PAUSE via
+  its raw encoding 0x0100000f (a FENCE w,0 hint, harmless on cores without
+  the extension) for spin hints, and return 0 for rdpmc.
+- macros.h COMPILER_MEMORY_FENCE and masstree fence()/acquire_fence()/
+  release_fence()/memory_fence(): emit real RVWMO fences (fence rw,rw /
+  r,rw / rw,w) where x86 relied on TSO plus a compiler barrier.
+- masstree compiler.hh: guard x86 xchg/prefetch/bswap/rdpmc/rdtsc asm and
+  use __atomic/__builtin equivalents elsewhere.
+- prefetch.h: __builtin_prefetch on non-x86.
+- util.h: forward-declare the std::pair/std::vector operator<< so
+  util::format_list compiles with GCC 15 (arch-neutral).
+- Makefile: opt-in LZ4_STATIC=1 (link liblz4.a) and
+  MASSTREE_CONFIGURE_ARGS (cross ./configure) for static cross builds;
+  defaults are unchanged.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ silo/Makefile             | 28 ++++++++++++---
+ silo/amd64.h              | 25 ++++++++++++++
+ silo/macros.h             |  8 +++++
+ silo/masstree/compiler.hh | 72 ++++++++++++++++++++++++++++++++++++++-
+ silo/prefetch.h           |  5 +++
+ silo/scopedperf.hh        | 16 +++++++++
+ silo/util.h               | 10 ++++++
+ 7 files changed, 158 insertions(+), 6 deletions(-)
+
+diff --git a/silo/Makefile b/silo/Makefile
+index e73d396..0d91d0a 100644
+--- a/silo/Makefile
++++ b/silo/Makefile
+@@ -112,6 +112,18 @@ LDFLAGS := -lpthread -lnuma -lrt -lpmem
+ 
+ LZ4LDFLAGS := -Lthird-party/lz4 -llz4 -Wl,-rpath,$(TOP)/third-party/lz4
+ 
++# Cross/static builds (e.g. scripts/riscv/build_silo.sh in NEMO) set
++#   LZ4_STATIC=1                   link third-party/lz4/liblz4.a instead of .so
++#   MASSTREE_CONFIGURE_ARGS=...    extra args for masstree's ./configure
++#                                  (e.g. --host=riscv64-linux-gnu CXX=...)
++LZ4_STATIC ?= 0
++ifeq ($(strip $(LZ4_STATIC)),1)
++LZ4LIB := third-party/lz4/liblz4.a
++LZ4LDFLAGS :=
++else
++LZ4LIB := third-party/lz4/liblz4.so
++endif
++
+ ifeq ($(PMEM_S), 1)
+         CXXFLAGS += -DPMEM
+ endif
+@@ -219,16 +231,22 @@ $(MASSTREE_OBJFILES) : $(O)/%.o: masstree/%.cc masstree/config.h
+ third-party/lz4/liblz4.so:
+ 	make -C third-party/lz4 library
+ 
++third-party/lz4/liblz4.a: third-party/lz4/lz4.c third-party/lz4/xxhash.c
++	$(CC) -O3 -std=c99 -Ithird-party/lz4 -c third-party/lz4/lz4.c -o third-party/lz4/lz4.static.o
++	$(CC) -O3 -std=c99 -Ithird-party/lz4 -c third-party/lz4/xxhash.c -o third-party/lz4/xxhash.static.o
++	rm -f $@
++	$(AR) rcs $@ third-party/lz4/lz4.static.o third-party/lz4/xxhash.static.o
++
+ .PHONY: test
+ test: $(O)/test
+ 
+-$(O)/test: $(O)/test.o $(OBJFILES) $(MASSTREE_OBJFILES) third-party/lz4/liblz4.so
++$(O)/test: $(O)/test.o $(OBJFILES) $(MASSTREE_OBJFILES) $(LZ4LIB)
+ 	$(CXX) -o $(O)/test $^ $(LDFLAGS) $(LZ4LDFLAGS)
+ 
+ .PHONY: persist_test
+ persist_test: $(O)/persist_test
+ 
+-$(O)/persist_test: $(O)/persist_test.o third-party/lz4/liblz4.so
++$(O)/persist_test: $(O)/persist_test.o $(LZ4LIB)
+ 	$(CXX) -o $(O)/persist_test $(O)/persist_test.o $(LDFLAGS) $(LZ4LDFLAGS)
+ 
+ .PHONY: stats_client
+@@ -239,7 +257,7 @@ $(O)/stats_client: $(O)/stats_client.o
+ 
+ masstree/config.h: $(O)/buildstamp.masstree masstree/configure masstree/config.h.in
+ 	rm -f $@
+-	cd masstree; ./configure $(MASSTREE_CONFIG)
++	cd masstree; ./configure $(MASSTREE_CONFIG) $(MASSTREE_CONFIGURE_ARGS)
+ 	if test -f $@; then touch $@; fi
+ 
+ masstree/configure masstree/config.h.in: masstree/configure.ac
+@@ -248,7 +266,7 @@ masstree/configure masstree/config.h.in: masstree/configure.ac
+ .PHONY: dbtest
+ dbtest: $(O)/benchmarks/dbtest
+ 
+-$(O)/benchmarks/dbtest: $(O)/benchmarks/dbtest.o $(OBJFILES) $(MASSTREE_OBJFILES) $(BENCH_OBJFILES) third-party/lz4/liblz4.so
++$(O)/benchmarks/dbtest: $(O)/benchmarks/dbtest.o $(OBJFILES) $(MASSTREE_OBJFILES) $(BENCH_OBJFILES) $(LZ4LIB)
+ 	$(CXX) -o $(O)/benchmarks/dbtest $^ $(BENCH_LDFLAGS) $(LZ4LDFLAGS)
+ 
+ .PHONY: kvtest
+@@ -260,7 +278,7 @@ $(O)/benchmarks/masstree/kvtest: $(O)/benchmarks/masstree/kvtest.o $(OBJFILES) $
+ .PHONY: newdbtest
+ newdbtest: $(O)/new-benchmarks/dbtest
+ 
+-$(O)/new-benchmarks/dbtest: $(O)/new-benchmarks/dbtest.o $(OBJFILES) $(MASSTREE_OBJFILES) $(NEWBENCH_OBJFILES) third-party/lz4/liblz4.so
++$(O)/new-benchmarks/dbtest: $(O)/new-benchmarks/dbtest.o $(OBJFILES) $(MASSTREE_OBJFILES) $(NEWBENCH_OBJFILES) $(LZ4LIB)
+ 	$(CXX) -o $(O)/new-benchmarks/dbtest $^ $(LDFLAGS) $(LZ4LDFLAGS)
+ 
+ DEPFILES := $(wildcard $(O)/*.d $(O)/*/*.d $(O)/*/*/*.d masstree/_masstree_config.d)
+diff --git a/silo/amd64.h b/silo/amd64.h
+index 6a8c673..91a9cd3 100644
+--- a/silo/amd64.h
++++ b/silo/amd64.h
+@@ -4,18 +4,43 @@
+ #include "macros.h"
+ #include <stdint.h>
+ 
++// Spin-loop hint.
++//  x86:    "pause"
++//  RISC-V: Zihintpause PAUSE, emitted as its raw encoding (0x0100000f) so no
++//          -march extension is required. PAUSE is encoded as FENCE w,0 (pred=W,
++//          succ=0); cores without Zihintpause execute it as an ordinary FENCE
++//          with an empty successor set, which is architecturally harmless, so
++//          this is safe on every RV64GC core.
+ inline ALWAYS_INLINE void
+ nop_pause()
+ {
++#if defined(__x86_64__) || defined(__i386__)
+   __asm volatile("pause" : :);
++#elif defined(__riscv)
++  __asm volatile(".4byte 0x0100000f" ::: "memory");
++#else
++  __asm volatile("" ::: "memory");
++#endif
+ }
+ 
++// Cycle/time-stamp counter.
++//  RISC-V: user-mode rdcycle is disabled by Linux >= 6.6, so use rdtime (a
++//          constant-rate wall-clock counter, typically 1-10 MHz). Callers only
++//          use differences of this value.
+ inline ALWAYS_INLINE uint64_t
+ rdtsc(void)
+ {
++#if defined(__x86_64__) || defined(__i386__)
+   uint32_t hi, lo;
+   __asm volatile("rdtsc" : "=a"(lo), "=d"(hi));
+   return ((uint64_t)lo)|(((uint64_t)hi)<<32);
++#elif defined(__riscv) && __riscv_xlen == 64
++  uint64_t t;
++  __asm volatile("rdtime %0" : "=r"(t));
++  return t;
++#else
++#error "rdtsc(): unsupported architecture"
++#endif
+ }
+ 
+ #endif /* _AMD64_H_ */
+diff --git a/silo/macros.h b/silo/macros.h
+index b128fe6..0ecb93a 100644
+--- a/silo/macros.h
++++ b/silo/macros.h
+@@ -66,7 +66,15 @@
+ #define likely(x)   __builtin_expect(!!(x), 1)
+ #define unlikely(x) __builtin_expect(!!(x), 0)
+ 
++// Silo uses COMPILER_MEMORY_FENCE at every point where it relies on x86-TSO
++// ordering (tuple version validation, lock release, spinlock unlock, ...). On
++// x86 a compiler barrier is enough; RISC-V (RVWMO) also needs a hardware fence,
++// so emit a full "fence rw,rw" there.
++#if defined(__riscv)
++#define COMPILER_MEMORY_FENCE asm volatile("fence rw,rw" ::: "memory")
++#else
+ #define COMPILER_MEMORY_FENCE asm volatile("" ::: "memory")
++#endif
+ 
+ #ifdef NDEBUG
+   #define ALWAYS_ASSERT(expr) (likely((expr)) ? (void)0 : abort())
+diff --git a/silo/masstree/compiler.hh b/silo/masstree/compiler.hh
+index 03aa077..39c176c 100644
+--- a/silo/masstree/compiler.hh
++++ b/silo/masstree/compiler.hh
+@@ -85,30 +85,59 @@ inline int ffs_msb(unsigned long long x) {
+  *
+  * Prevents reordering of loads and stores by the compiler. Not intended to
+  * synchronize the processor's caches. */
++// On x86 (TSO) the fences below only need to constrain the compiler. RISC-V
++// (RVWMO) allows load/load, load/store and store/store reordering, so the code
++// that relies on these points for ordering needs real FENCE instructions.
+ inline void fence() {
++#if defined(__riscv)
++    asm volatile("fence rw,rw" : : : "memory");
++#else
+     asm volatile("" : : : "memory");
++#endif
+ }
+ 
+ /** @brief Acquire fence. */
+ inline void acquire_fence() {
++#if defined(__riscv)
++    asm volatile("fence r,rw" : : : "memory");
++#else
+     asm volatile("" : : : "memory");
++#endif
+ }
+ 
+ /** @brief Release fence. */
+ inline void release_fence() {
++#if defined(__riscv)
++    asm volatile("fence rw,w" : : : "memory");
++#else
+     asm volatile("" : : : "memory");
++#endif
+ }
+ 
+ /** @brief Compiler fence that relaxes the processor.
+ 
+     Use this in spinloops, for example. */
+ inline void relax_fence() {
++#if defined(__x86_64__) || defined(__i386__)
+     asm volatile("pause" : : : "memory"); // equivalent to "rep; nop"
++#elif defined(__riscv)
++    // Zihintpause PAUSE (raw encoding; executes as a harmless FENCE w,0 on
++    // cores without the extension).
++    asm volatile(".4byte 0x0100000f" : : : "memory");
++#else
++    asm volatile("" : : : "memory");
++#endif
+ }
+ 
+ /** @brief Full memory fence. */
+ inline void memory_fence() {
++#if defined(__x86_64__) || defined(__i386__)
+     asm volatile("mfence" : : : "memory");
++#elif defined(__riscv)
++    asm volatile("fence rw,rw" : : : "memory");
++#else
++    __sync_synchronize();
++#endif
+ }
+ 
+ /** @brief Do-nothing function object. */
+@@ -157,10 +186,14 @@ template <int SIZE, typename BARRIER> struct sized_compiler_operations;
+ template <typename B> struct sized_compiler_operations<1, B> {
+     typedef char type;
+     static inline type xchg(type* object, type new_value) {
++#if __x86__
+         asm volatile("xchgb %0,%1"
+                      : "+q" (new_value), "+m" (*object));
+         B()();
+         return new_value;
++#else
++        return __atomic_exchange_n(object, new_value, __ATOMIC_SEQ_CST);
++#endif
+     }
+     static inline type val_cmpxchg(type* object, type expected, type desired) {
+ #if __x86__ && (PREFER_X86 || !HAVE___SYNC_VAL_COMPARE_AND_SWAP)
+@@ -213,10 +246,14 @@ template <typename B> struct sized_compiler_operations<2, B> {
+     typedef int16_t type;
+ #endif
+     static inline type xchg(type* object, type new_value) {
++#if __x86__
+         asm volatile("xchgw %0,%1"
+                      : "+r" (new_value), "+m" (*object));
+         B()();
+         return new_value;
++#else
++        return __atomic_exchange_n(object, new_value, __ATOMIC_SEQ_CST);
++#endif
+     }
+     static inline type val_cmpxchg(type* object, type expected, type desired) {
+ #if __x86__ && (PREFER_X86 || !HAVE___SYNC_VAL_COMPARE_AND_SWAP)
+@@ -269,10 +306,14 @@ template <typename B> struct sized_compiler_operations<4, B> {
+     typedef int32_t type;
+ #endif
+     static inline type xchg(type* object, type new_value) {
++#if __x86__
+         asm volatile("xchgl %0,%1"
+                      : "+r" (new_value), "+m" (*object));
+         B()();
+         return new_value;
++#else
++        return __atomic_exchange_n(object, new_value, __ATOMIC_SEQ_CST);
++#endif
+     }
+     static inline type val_cmpxchg(type* object, type expected, type desired) {
+ #if __x86__ && (PREFER_X86 || !HAVE___SYNC_VAL_COMPARE_AND_SWAP)
+@@ -333,6 +374,10 @@ template <typename B> struct sized_compiler_operations<8, B> {
+         B()();
+         return new_value;
+     }
++#elif !__x86__
++    static inline type xchg(type* object, type new_value) {
++        return __atomic_exchange_n(object, new_value, __ATOMIC_SEQ_CST);
++    }
+ #endif
+     static inline type val_cmpxchg(type* object, type expected, type desired) {
+ #if __x86_64__ && (PREFER_X86 || !HAVE___SYNC_VAL_COMPARE_AND_SWAP_8)
+@@ -569,7 +614,12 @@ inline void prefetch(const void *ptr) {
+     (void) ptr;
+ #else
+     typedef struct { char x[CACHE_LINE_SIZE]; } cacheline_t;
++# if __x86__
+     asm volatile("prefetcht0 %0" : : "m" (*(const cacheline_t *)ptr));
++# else
++    (void) sizeof(cacheline_t);
++    __builtin_prefetch(ptr, 0, 3);
++# endif
+ #endif
+ }
+ #endif
+@@ -579,7 +629,12 @@ inline void prefetchnta(const void *ptr) {
+     (void) ptr;
+ #else
+     typedef struct { char x[CACHE_LINE_SIZE]; } cacheline_t;
++# if __x86__
+     asm volatile("prefetchnta %0" : : "m" (*(const cacheline_t *)ptr));
++# else
++    (void) sizeof(cacheline_t);
++    __builtin_prefetch(ptr, 0, 0);
++# endif
+ #endif
+ }
+ 
+@@ -612,9 +667,11 @@ inline uint64_t ntohq(uint64_t val) {
+     asm("bswapl %0; bswapl %1; xchgl %0,%1"
+         : "+r" (v.s.a), "+r" (v.s.b));
+     return v.u;
+-#else /* __i386__ */
++#elif defined(__x86_64__)
+     asm("bswapq %0" : "+r" (val));
+     return val;
++#else
++    return __builtin_bswap64(val);
+ #endif
+ }
+ 
+@@ -962,16 +1019,29 @@ inline T read_in_net_order(const uint8_t* s) {
+ 
+ 
+ inline uint64_t read_pmc(uint32_t ecx) {
++#if __x86__
+     uint32_t a, d;
+     __asm __volatile("rdpmc" : "=a"(a), "=d"(d) : "c"(ecx));
+     return ((uint64_t)a) | (((uint64_t)d) << 32);
++#else
++    (void) ecx;
++    return 0; // no user-mode PMC access on RISC-V Linux
++#endif
+ }
+ 
+ inline uint64_t read_tsc(void)
+ {
++#if __x86__
+     uint32_t low, high;
+     asm volatile("rdtsc" : "=a" (low), "=d" (high));
+     return ((uint64_t)low) | (((uint64_t)high) << 32);
++#elif defined(__riscv)
++    uint64_t t; // user rdcycle is disabled on Linux >= 6.6
++    asm volatile("rdtime %0" : "=r" (t));
++    return t;
++#else
++# error "read_tsc: unsupported architecture"
++#endif
+ }
+ 
+ template <typename T>
+diff --git a/silo/prefetch.h b/silo/prefetch.h
+index 5e6c1a3..08b9b8a 100644
+--- a/silo/prefetch.h
++++ b/silo/prefetch.h
+@@ -12,7 +12,12 @@ static inline ALWAYS_INLINE void
+ prefetch(const void *ptr)
+ {
+   typedef struct { char x[CACHELINE_SIZE]; } cacheline_t;
++#if defined(__x86_64__) || defined(__i386__)
+   asm volatile("prefetcht0 %0" : : "m" (*(const cacheline_t *) ptr));
++#else
++  (void) sizeof(cacheline_t);
++  __builtin_prefetch(ptr, 0, 3);
++#endif
+ }
+ #define PREFETCH_DEFINED 1
+ #endif
+diff --git a/silo/scopedperf.hh b/silo/scopedperf.hh
+index 18a712e..ea645c0 100644
+--- a/silo/scopedperf.hh
++++ b/silo/scopedperf.hh
+@@ -576,9 +576,15 @@ class tsc_ctr : public namedctr<64> {
+  public:
+   tsc_ctr() : namedctr("tsc") {}
+   static uint64_t sample() {
++#if defined(__x86_64__) || defined(__i386__)
+     uint64_t a, d;
+     __asm __volatile("rdtsc" : "=a" (a), "=d" (d));
+     return a | (d << 32);
++#elif defined(__riscv)
++    uint64_t t; // user rdcycle is disabled on Linux >= 6.6
++    __asm __volatile("rdtime %0" : "=r" (t));
++    return t;
++#endif
+   }
+ };
+ 
+@@ -586,9 +592,15 @@ class tscp_ctr : public namedctr<64> {
+  public:
+   tscp_ctr() : namedctr("tscp") {}
+   static uint64_t sample() {
++#if defined(__x86_64__) || defined(__i386__)
+     uint64_t a, d, c;
+     __asm __volatile("rdtscp" : "=a" (a), "=d" (d), "=c" (c));
+     return a | (d << 32);
++#elif defined(__riscv)
++    uint64_t t;
++    __asm __volatile("fence rw,rw\n\trdtime %0" : "=r" (t) :: "memory");
++    return t;
++#endif
+   }
+ };
+ 
+@@ -599,9 +611,13 @@ class pmc_ctr : public namedctr<CounterWidth> {
+   pmc_ctr(const char *nm) : namedctr<CounterWidth>(nm), cn(-1) {}
+ 
+   uint64_t sample() const {
++#if defined(__x86_64__) || defined(__i386__)
+     uint64_t a, d;
+     __asm __volatile("rdpmc" : "=a" (a), "=d" (d) : "c" (cn));
+     return a | (d << 32);
++#else
++    return 0; // no user-mode PMC access on RISC-V Linux
++#endif
+   }
+ 
+   int cn;
+diff --git a/silo/util.h b/silo/util.h
+index a63f7ae..00da61b 100644
+--- a/silo/util.h
++++ b/silo/util.h
+@@ -21,6 +21,16 @@
+ #include "macros.h"
+ #include "small_vector.h"
+ 
++// Forward declarations of the pretty printers defined at the bottom of this
++// file, so that templates such as util::format_list() can find them by
++// ordinary lookup at definition time (required by newer GCC, e.g. 15).
++template <typename A, typename B>
++inline std::ostream &
++operator<<(std::ostream &o, const std::pair<A, B> &p);
++template <typename T, typename Alloc>
++static std::ostream &
++operator<<(std::ostream &o, const std::vector<T, Alloc> &v);
++
+ namespace util {
+ 
+ // padded, aligned primitives

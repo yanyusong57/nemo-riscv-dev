@@ -34,7 +34,7 @@ the build is warning-clean on gcc 15.2.
 
 ## Changes
 
-Nested repo `apps/llama.cpp`, branch `riscv-port`, commit `f9dabf32f` (not pushed):
+Patch `scripts/riscv/patches/llama.cpp/0001-*.patch` (`apps/llama.cpp` itself stays at upstream `328b83de2`):
 
 * `common/CMakeLists.txt`, `scripts/gen-build-info-cpp.cmake`: generate `build-info.cpp` in the
   CMake binary dir instead of `common/` in the source tree (the script keeps its old default

@@ -11,7 +11,12 @@ NEMO=$(cd "$(dirname "$0")/../.." && pwd)
 CROSS=${CROSS:-riscv64-linux-gnu-}
 MARCH=${MARCH:-rv64gc}
 OUT=${OUT:-$NEMO/build-riscv/llama.cpp}
-SRC=$NEMO/apps/llama.cpp
+# patched copy of apps/llama.cpp (scripts/riscv/patches/llama.cpp), apps/llama.cpp stays at upstream
+SRC=$("$NEMO/scripts/riscv/prepare_src.sh" llama.cpp)
+# drop a CMake cache that was configured against a different source dir
+if [ -f "$OUT/CMakeCache.txt" ] && ! grep -qx "CMAKE_HOME_DIRECTORY:INTERNAL=$SRC" "$OUT/CMakeCache.txt"; then
+  rm -rf "$OUT/CMakeCache.txt" "$OUT/CMakeFiles"
+fi
 TARGETS=${TARGETS:-main perplexity llama-bench quantize}
 JOBS=${JOBS:-16}
 mkdir -p "$OUT"

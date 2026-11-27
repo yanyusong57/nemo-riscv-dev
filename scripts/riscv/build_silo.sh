@@ -21,7 +21,8 @@ SFX=; [ "$CHECK_INVARIANTS" = 1 ] && SFX=.check
 SYSROOT=${SYSROOT:-$NEMO/build-riscv/sysroot}
 OUT=${OUT:-$NEMO/build-riscv/silo}
 SRC_COPY=${SRC_COPY:-$NEMO/build-riscv/silo-src}
-SRC=$NEMO/apps/silo/silo
+# patched copy of apps/silo (scripts/riscv/patches/silo), apps/silo stays at upstream
+SRC=$("$NEMO/scripts/riscv/prepare_src.sh" silo)/silo
 LIBDIR=$SYSROOT/usr/lib/riscv64-linux-gnu
 
 for l in numa pmem db_cxx aio z crypt ssl crypto; do

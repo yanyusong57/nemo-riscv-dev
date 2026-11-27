@@ -1,0 +1,59 @@
+From f9dabf32f08e5d21bb6cfe56beb42ad212fe953a Mon Sep 17 00:00:00 2001
+From: Yusong <jasonyys@cs.washington.edu>
+Date: Fri, 27 Nov 2026 14:34:46 -0800
+Subject: [PATCH] build: generate common/build-info.cpp in the CMake binary dir
+
+Out-of-tree builds (e.g. the NEMO riscv64 cross build in
+build-riscv/llama.cpp) previously wrote build-info.cpp into the source
+tree. Pass OUTPUT_FILE to gen-build-info-cpp.cmake and compile the file
+from CMAKE_CURRENT_BINARY_DIR; the script keeps its old default when
+OUTPUT_FILE is not given. No architecture-specific behaviour changes.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ common/CMakeLists.txt            | 7 ++++---
+ scripts/gen-build-info-cpp.cmake | 5 ++++-
+ 2 files changed, 8 insertions(+), 4 deletions(-)
+
+diff --git a/common/CMakeLists.txt b/common/CMakeLists.txt
+index b5d5453d2..0c49226f6 100644
+--- a/common/CMakeLists.txt
++++ b/common/CMakeLists.txt
+@@ -27,17 +27,18 @@ endif()
+ 
+ # Add a custom command to rebuild build-info.cpp when .git/index changes
+ add_custom_command(
+-    OUTPUT "${CMAKE_CURRENT_SOURCE_DIR}/build-info.cpp"
++    OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/build-info.cpp"
+     COMMENT "Generating build details from Git"
+     COMMAND ${CMAKE_COMMAND} -DMSVC=${MSVC} -DCMAKE_C_COMPILER_VERSION=${CMAKE_C_COMPILER_VERSION}
+             -DCMAKE_C_COMPILER_ID=${CMAKE_C_COMPILER_ID} -DCMAKE_VS_PLATFORM_NAME=${CMAKE_VS_PLATFORM_NAME}
+-            -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER} -P "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/gen-build-info-cpp.cmake"
++            -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}
++            -DOUTPUT_FILE=${CMAKE_CURRENT_BINARY_DIR}/build-info.cpp -P "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/gen-build-info-cpp.cmake"
+     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/.."
+     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/build-info.cpp.in" ${GIT_INDEX}
+     VERBATIM
+ )
+ set(TARGET build_info)
+-add_library(${TARGET} OBJECT build-info.cpp)
++add_library(${TARGET} OBJECT ${CMAKE_CURRENT_BINARY_DIR}/build-info.cpp)
+ if (BUILD_SHARED_LIBS)
+     set_target_properties(${TARGET} PROPERTIES POSITION_INDEPENDENT_CODE ON)
+ endif()
+diff --git a/scripts/gen-build-info-cpp.cmake b/scripts/gen-build-info-cpp.cmake
+index d89338920..8e710ee4f 100644
+--- a/scripts/gen-build-info-cpp.cmake
++++ b/scripts/gen-build-info-cpp.cmake
+@@ -1,7 +1,10 @@
+ include(${CMAKE_CURRENT_SOURCE_DIR}/scripts/build-info.cmake)
+ 
+ set(TEMPLATE_FILE "${CMAKE_CURRENT_SOURCE_DIR}/common/build-info.cpp.in")
+-set(OUTPUT_FILE "${CMAKE_CURRENT_SOURCE_DIR}/common/build-info.cpp")
++# OUTPUT_FILE may be passed with -D so out-of-tree builds don't write into the source tree
++if(NOT DEFINED OUTPUT_FILE)
++    set(OUTPUT_FILE "${CMAKE_CURRENT_SOURCE_DIR}/common/build-info.cpp")
++endif()
+ 
+ # Only write the build info if it changed
+ if(EXISTS ${OUTPUT_FILE})

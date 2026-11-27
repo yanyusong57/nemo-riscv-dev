@@ -33,3 +33,5 @@ build/
 .cache
 compile_commands.json
 build-riscv/
+# riscv port: patch files for nested submodules are tracked
+!scripts/riscv/patches/**/*.patch

@@ -4,8 +4,8 @@ Silo (`apps/silo`, nested submodule; sources in `apps/silo/silo`, base commit `9
 is cross-compiled for riscv64 Linux as a fully static `dbtest` binary. This is the same
 target NEMO uses (`exp_scripts/silo/build.sh`: `MODE=perf make dbtest`).
 
-Source changes are on the local branch `riscv-port` of the nested repo `apps/silo`
-(commit `44c6e38`). Every architecture-specific change is guarded with
+Source changes live in `scripts/riscv/patches/silo/` (`apps/silo` itself stays at upstream
+`90c7cae9`). Every architecture-specific change is guarded with
 `#if defined(__x86_64__)/__x86__ ... #elif defined(__riscv)`, so x86 builds compile the
 same code as before. The x86 path was syntax-checked with the host g++.
 
